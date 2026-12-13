@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Ashish Run</title>
+<meta name="claude:search" content="Ashish Run is a fast 3D endless runner played in the browser. You steer Ashish across three lanes at sunset, jumping barriers, sliding under bars and dodging blocks while collecting coins for combo multipliers. Controls are arrow keys or swipes. Similar to Subway Surfers.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{color-scheme:dark;--ink:#fff4e0;--sun:#ffb02e;--hot:#ff4d6d;--night:#1b1140;box-sizing:border-box}
+*{box-sizing:inherit}
+html,body{height:100%;margin:0;background:var(--night);overflow:hidden;font-family:"Baloo 2","Trebuchet MS",system-ui,sans-serif;color:var(--ink);touch-action:none;user-select:none;-webkit-user-select:none}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
+#hud{position:fixed;left:0;right:0;top:0;padding:calc(env(safe-area-inset-top,0px) + 12px) 18px 0;display:flex;justify-content:space-between;pointer-events:none;font-weight:800}
+#score{font-size:clamp(34px,7vw,56px);line-height:1;text-shadow:0 3px 0 #0006}
+#coins,#best{font-size:18px;opacity:.9;text-align:right}
+#mult{position:fixed;top:calc(env(safe-area-inset-top,0px) + 74px);left:18px;font-size:26px;font-weight:800;color:var(--sun);text-shadow:0 2px 0 #0007;transition:transform .15s}
+#mult.pop{transform:scale(1.35)}
+.panel{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:24px;background:radial-gradient(ellipse at center,#1b114099,#0d0820d9)}
+.panel.hide{display:none}
+h1{font-family:Bungee,"Arial Black",Impact,sans-serif;font-size:clamp(46px,12vw,110px);margin:0;line-height:.95;color:var(--sun);text-shadow:0 5px 0 var(--hot),0 10px 28px #000a;letter-spacing:1px}
+p{margin:14px 0 0;font-size:clamp(16px,3.4vw,22px);max-width:30em;line-height:1.35}
+.btn{margin-top:26px;background:var(--hot);color:#fff;border:0;border-radius:999px;padding:14px 40px;font:800 24px inherit;font-family:inherit;box-shadow:0 6px 0 #a1203b;cursor:pointer;animation:bob 1.2s ease-in-out infinite}
+@keyframes bob{50%{transform:translateY(-4px)}}
+@media (prefers-reduced-motion:reduce){.btn{animation:none}}
+.big{font-size:clamp(54px,14vw,96px);font-weight:800;color:var(--sun);line-height:1;margin-top:8px}
+</style>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@500;800&family=Bungee&display=swap">
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="hud"><div id="score">0</div><div><div id="coins">0 coins</div><div id="best">Best 0</div></div></div>
+<div id="mult"></div>
+<div class="panel" id="start">
+  <h1>Ashish<br>Run</h1>
+  <p>Ashish is late for the sunset. Swipe or use arrow keys to change lanes, jump and slide. Grab coins in a row to build your multiplier.</p>
+  <button class="btn" id="go">Run</button>
+</div>
+<div class="panel hide" id="over">
+  <p style="margin:0">Ashish crashed</p>
+  <div class="big" id="fin">0</div>
+  <p id="finInfo"></p>
+  <button class="btn" id="again">Run again</button>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+(function(){
+const $=id=>document.getElementById(id);
+const cv=$('c');
+const R=new THREE.WebGLRenderer({canvas:cv,antialias:true});
+R.setPixelRatio(Math.min(devicePixelRatio,2));
+const S=new THREE.Scene();
+const sky=new THREE.Color(0xff7a5c);
+S.background=sky;S.fog=new THREE.Fog(0xff8a5c,30,120);
+const cam=new THREE.PerspectiveCamera(65,1,.1,200);
+function resize(){R.setSize(innerWidth,innerHeight,false);cam.aspect=innerWidth/innerHeight;cam.fov=innerWidth<innerHeight?80:65;cam.updateProjectionMatrix()}
+addEventListener('resize',resize);resize();
+
+S.add(new THREE.HemisphereLight(0xffd6a0,0x3b2a7a,.9));
+const sun=new THREE.DirectionalLight(0xffc27a,.9);sun.position.set(-10,20,10);S.add(sun);
+
+// big setting sun
+const sunMesh=new THREE.Mesh(new THREE.CircleGeometry(26,40),new THREE.MeshBasicMaterial({color:0xffe08a,fog:false}));
+sunMesh.position.set(0,16,-150);S.add(sunMesh);
+
+const LANES=[-2.4,0,2.4];
+const M=(c,e)=>new THREE.MeshLambertMaterial({color:c,emissive:e||0});
+
+// ground with scrolling stripes
+const gc=document.createElement('canvas');gc.width=64;gc.height=128;
+const g=gc.getContext('2d');g.fillStyle='#3a2a6e';g.fillRect(0,0,64,128);g.fillStyle='#46347f';g.fillRect(0,0,64,64);
+g.fillStyle='#ffb02e';g.fillRect(20,0,2,40);g.fillRect(42,0,2,40);
+const gt=new THREE.CanvasTexture(gc);gt.wrapS=gt.wrapT=THREE.RepeatWrapping;gt.repeat.set(1,24);gt.anisotropy=4;
+const ground=new THREE.Mesh(new THREE.PlaneGeometry(8.4,200),new THREE.MeshBasicMaterial({map:gt,fog:true}));
+ground.rotation.x=-Math.PI/2;ground.position.z=-80;S.add(ground);
+const verge=new THREE.Mesh(new THREE.PlaneGeometry(60,200),new THREE.MeshLambertMaterial({color:0x2a1d55}));
+verge.rotation.x=-Math.PI/2;verge.position.set(0,-.05,-80);S.add(verge);
+
+// side buildings (recycled)
+const blds=[];
+const bcols=[0xff4d6d,0x7b5cff,0xffb02e,0x2fd1c5,0xe86ad1];
+for(let i=0;i<32;i++){
+  const h=4+Math.random()*14,w=3+Math.random()*3;
+  const b=new THREE.Mesh(new THREE.BoxGeometry(w,h,w),M(bcols[i%5],0x1a0a30));
+  const side=i%2?1:-1;
+  b.userData={side,h};
+  b.position.set(side*(7+Math.random()*6),h/2,-Math.floor(i/2)*8.5);
+  S.add(b);blds.push(b);
+}
+
+// Ashish
+const A=new THREE.Group();
+const skin=M(0xe8a877),kurta=M(0xff7a1a),pants=M(0x2b2f6b),hair=M(0x1a1220),shoe=M(0xffffff);
+function box(w,h,d,m,x,y,z,p){const o=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),m);o.position.set(x,y,z);(p||A).add(o);return o}
+const body=new THREE.Group();A.add(body);
+box(.9,1,.5,kurta,0,1.5,0,body);
+box(.62,.62,.62,skin,0,2.3,0,body);
+box(.68,.26,.68,hair,0,2.62,-.02,body);
+box(.1,.1,.05,hair,-.14,2.34,.32,body);box(.1,.1,.05,hair,.14,2.34,.32,body);
+const mkLimb=(x,y,w,h,m)=>{const p=new THREE.Group();p.position.set(x,y,0);const o=box(w,h,w,m,0,-h/2,0,p);body.add(p);return p};
+const armL=mkLimb(-.58,1.95,.24,.9,kurta),armR=mkLimb(.58,1.95,.24,.9,kurta);
+const legL=mkLimb(-.22,1,.3,1,pants),legR=mkLimb(.22,1,.3,1,pants);
+box(.34,.2,.46,shoe,0,-1,.06,legL);box(.34,.2,.46,shoe,0,-1,.06,legR);
+const shadow=new THREE.Mesh(new THREE.CircleGeometry(.7,16),new THREE.MeshBasicMaterial({color:0,transparent:true,opacity:.35}));
+shadow.rotation.x=-Math.PI/2;shadow.position.y=.02;S.add(shadow);
+S.add(A);
+
+// object pools
+const items=[];
+const coinGeo=new THREE.CylinderGeometry(.5,.5,.14,16);coinGeo.rotateX(Math.PI/2);
+const coinMat=new THREE.MeshLambertMaterial({color:0xffc928,emissive:0x8a5a00});
+const lowGeo=new THREE.BoxGeometry(2,.8,.8),lowMat=M(0xff4d6d,0x50101e);
+const highGeo=new THREE.BoxGeometry(2.2,.5,.6),highMat=M(0x2fd1c5,0x0a3a36);
+const blockGeo=new THREE.BoxGeometry(2,3,1.6),blockMat=M(0x7b5cff,0x1a0f50);
+const postGeo=new THREE.BoxGeometry(.2,2.2,.2),postMat=M(0xcccccc);
+function spawn(type,lane,z){
+  let o;
+  if(type==='coin'){o=new THREE.Mesh(coinGeo,coinMat);o.position.set(LANES[lane],1.1,z)}
+  else if(type==='low'){o=new THREE.Mesh(lowGeo,lowMat);o.position.set(LANES[lane],.4,z)}
+  else if(type==='block'){o=new THREE.Mesh(blockGeo,blockMat);o.position.set(LANES[lane],1.5,z)}
+  else{o=new THREE.Mesh(highGeo,highMat);o.position.set(LANES[lane],1.75,z);
+    [-1,1].forEach(s=>{const p=new THREE.Mesh(postGeo,postMat);p.position.set(s*1,-.65,0);o.add(p)})}
+  o.userData={type,lane};S.add(o);items.push(o);
+}
+
+// particles
+const parts=[];
+const pGeo=new THREE.BoxGeometry(.18,.18,.18);
+function burst(x,y,z,col,n){
+  for(let i=0;i<n;i++){
+    const m=new THREE.Mesh(pGeo,new THREE.MeshBasicMaterial({color:col,transparent:true}));
+    m.position.set(x,y,z);
+    m.userData={v:new THREE.Vector3((Math.random()-.5)*7,Math.random()*6,(Math.random()-.5)*7),t:0};
+    S.add(m);parts.push(m);
+  }
+}
+
+// state
+let st='menu',speed=0,dist=0,score=0,coins=0,combo=0,mult=1,lane=1,px=0,py=0,vy=0,sliding=0,nextSpawn=0,t=0,shake=0,over=0;
+let best=0;try{best=+localStorage.getItem('ashishBest')||0}catch(e){}
+$('best').textContent='Best '+best;
+
+function reset(){
+  items.forEach(o=>S.remove(o));items.length=0;
+  parts.forEach(o=>S.remove(o));parts.length=0;
+  speed=16;dist=0;score=0;coins=0;combo=0;mult=1;lane=1;px=0;py=0;vy=0;sliding=0;nextSpawn=-30;shake=0;over=0;
+  body.rotation.set(0,0,0);body.position.set(0,0,0);
+  updHud();
+}
+function updHud(){
+  $('score').textContent=Math.floor(score);
+  $('coins').textContent=coins+' coins';
+  const m=$('mult');m.textContent=mult>1?'x'+mult:'';
+}
+function popMult(){const m=$('mult');m.classList.add('pop');setTimeout(()=>m.classList.remove('pop'),140)}
+
+// audio
+let ac;
+function beep(f,d,type,v){
+  try{
+    ac=ac||new (window.AudioContext||window.webkitAudioContext)();
+    const o=ac.createOscillator(),g=ac.createGain();
+    o.type=type||'square';o.frequency.value=f;g.gain.value=v||.04;
+    g.gain.exponentialRampToValueAtTime(.0001,ac.currentTime+d);
+    o.connect(g);g.connect(ac.destination);o.start();o.stop(ac.currentTime+d);
+  }catch(e){}
+}
+
+// spawning
+function spawnRow(z){
+  const r=Math.random();
+  const free=[0,1,2].sort(()=>Math.random()-.5);
+  if(r<.35){ // one obstacle, coin trail in a free lane
+    const kind=['low','high','block'][Math.floor(Math.random()*3)];
+    spawn(kind,free[0],z);
+    if(Math.random()<.5)spawn(kind,free[1],z);
+    for(let i=0;i<5;i++)spawn('coin',free[2],z-i*2.2);
+  }else if(r<.7){ // coin line
+    const l=free[0];
+    for(let i=0;i<8;i++)spawn('coin',l,z-i*2.2);
+    if(Math.random()<.5)spawn('low',free[1],z-6);
+  }else{ // jump-over barrier with arc of coins
+    const l=free[0];
+    spawn('low',l,z);
+    spawn('coin',l,z+2);spawn('coin',l,z);spawn('coin',l,z-2);
+    items[items.length-2].position.y=2.2;
+    spawn('block',free[1],z-4);
+  }
+}
+
+// input
+function move(d){if(st!=='play')return;const n=lane+d;if(n<0||n>2)return;lane=n;beep(400+n*60,.07,'triangle',.05)}
+function jump(){if(st!=='play'||py>0.05)return;vy=11.5;sliding=0;beep(520,.12,'sine',.05)}
+function slide(){if(st!=='play')return;sliding=.7;if(py>.05)vy=-16}
+addEventListener('keydown',e=>{
+  const k=e.key;
+  if(st!=='play'){if(k===' '||k==='Enter')begin();return}
+  if(k==='ArrowLeft'||k==='a')move(-1);
+  else if(k==='ArrowRight'||k==='d')move(1);
+  else if(k==='ArrowUp'||k==='w'||k===' ')jump();
+  else if(k==='ArrowDown'||k==='s')slide();
+});
+let tx,ty,tt;
+cv.addEventListener('pointerdown',e=>{tx=e.clientX;ty=e.clientY;tt=performance.now()});
+cv.addEventListener('pointerup',e=>{
+  if(tx==null)return;
+  const dx=e.clientX-tx,dy=e.clientY-ty;tx=null;
+  if(Math.abs(dx)<24&&Math.abs(dy)<24){jump();return}
+  if(Math.abs(dx)>Math.abs(dy))move(dx>0?1:-1);else dy<0?jump():slide();
+});
+function begin(){
+  if(st==='play')return;
+  reset();st='play';
+  $('start').classList.add('hide');$('over').classList.add('hide');
+  beep(330,.1);setTimeout(()=>beep(494,.15),90);
+}
+$('go').onclick=begin;$('again').onclick=begin;
+
+function crash(){
+  st='dead';over=0;shake=.6;
+  burst(px,1.5,0,0xff7a1a,24);burst(px,1.5,0,0xffffff,10);
+  beep(110,.4,'sawtooth',.08);
+  const fs=Math.floor(score);
+  let nb=false;
+  if(fs>best){best=fs;nb=true;try{localStorage.setItem('ashishBest',best)}catch(e){}}
+  $('best').textContent='Best '+best;
+  $('fin').textContent=fs;
+  $('finInfo').textContent=(nb?'New best! ':'')+coins+' coins collected. Best run: '+best+'.';
+  setTimeout(()=>$('over').classList.remove('hide'),900);
+}
+
+// loop
+let last=performance.now();
+function frame(now){
+  requestAnimationFrame(frame);
+  const dt=Math.min((now-last)/1000,.05);last=now;t+=dt;
+  const playing=st==='play';
+  if(playing){
+    speed=Math.min(16+dist*.0016,42);
+    dist+=speed*dt;
+    score+=speed*dt*.1*mult;
+    // lane + physics
+    px+=(LANES[lane]-px)*Math.min(1,dt*14);
+    vy-=32*dt;py+=vy*dt;if(py<0){py=0;vy=0}
+    if(sliding>0)sliding-=dt;
+    // spawn
+    nextSpawn+=speed*dt;
+    if(nextSpawn>0){spawnRow(-95);nextSpawn=-(22+Math.random()*10)*(speed/16)*.7}
+  }
+  const move=playing?speed*dt:(st==='dead'?0:6*dt);
+  gt.offset.y+=move/(200/24);
+  // Ashish pose
+  const sl=sliding>0&&py<.1;
+  A.position.set(px,py,0);
+  shadow.position.set(px,.02,0);shadow.scale.setScalar(1/(1+py*.3));
+  if(st!=='dead'){
+    const sw=Math.sin(t*(playing?speed*.55:6))*(py>.1?.2:.9);
+    legL.rotation.x=sw;legR.rotation.x=-sw;armL.rotation.x=-sw;armR.rotation.x=sw;
+    if(py>.1){armL.rotation.x=armR.rotation.x=-2.4;legL.rotation.x=.6;legR.rotation.x=-.5}
+    body.rotation.x=sl?-1.1:.12;
+    body.position.y=sl?-.75:Math.abs(Math.sin(t*(playing?speed*.55:6)))*(py>.1?0:.12);
+    body.rotation.z=(LANES[lane]-px)*-.06;
+  }else{
+    body.rotation.x+=dt*6;body.position.y=Math.max(0,body.position.y-dt*2);body.position.z-=dt*3;
+  }
+  // buildings
+  blds.forEach(b=>{b.position.z+=move;if(b.position.z>12){b.position.z-=136;b.position.x=b.userData.side*(7+Math.random()*6)}});
+  // items
+  for(let i=items.length-1;i>=0;i--){
+    const o=items[i],u=o.userData;
+    o.position.z+=move;
+    if(u.type==='coin')o.rotation.y+=dt*5;
+    if(playing){
+      const dz=Math.abs(o.position.z),dx=Math.abs(o.position.x-px);
+      if(u.type==='coin'){
+        if(dz<1&&dx<1.3&&Math.abs(o.position.y-(py+1.1))<1.5){
+          S.remove(o);items.splice(i,1);
+          coins++;combo++;score+=10*mult;
+          const nm=1+Math.floor(combo/8);
+          if(nm!==mult){mult=Math.min(nm,8);popMult()}
+          burst(o.position.x,o.position.y,0,0xffc928,4);
+          beep(880+Math.min(combo,16)*40,.07,'square',.03);updHud();continue;
+        }
+      }else if(dz<(u.type==='block'?1:.7)&&dx<1.05){
+        let hit=false;
+        if(u.type==='low')hit=py<.85;
+        else if(u.type==='high')hit=!sl;
+        else hit=true;
+        if(hit){crash();break}
+      }
+    }
+    if(o.position.z>8){S.remove(o);items.splice(i,1)}
+  }
+  if(playing)updHud();
+  // particles
+  for(let i=parts.length-1;i>=0;i--){
+    const p=parts[i],u=p.userData;u.t+=dt;u.v.y-=18*dt;
+    p.position.addScaledVector(u.v,dt);p.material.opacity=Math.max(0,1-u.t*1.6);
+    if(u.t>.65){S.remove(p);parts.splice(i,1)}
+  }
+  // sky shift over distance
+  const k=Math.min(dist/6000,1);
+  sky.setHex(0xff7a5c).lerp(new THREE.Color(0x6a3fd0),k);S.fog.color.copy(sky);
+  // camera
+  shake=Math.max(0,shake-dt);
+  const sx=shake>0?(Math.random()-.5)*shake*.8:0,sy=shake>0?(Math.random()-.5)*shake*.8:0;
+  cam.position.x+=((px*.55)-cam.position.x)*Math.min(1,dt*6);
+  cam.position.set(cam.position.x+sx,5.2+py*.35+sy,innerWidth<innerHeight?9.5:7.8);
+  cam.lookAt(px*.3,1.6,-12);
+  R.render(S,cam);
+}
+reset();st='menu';
+requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
